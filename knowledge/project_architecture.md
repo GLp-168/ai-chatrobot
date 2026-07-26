@@ -6,9 +6,11 @@
 
 ## Memory 的边界
 
-Memory 只保存用户可见的对话事实，包括用户消息和模型最终回复。System Prompt 属于应用配置，不写入 Memory。模型产生的工具调用、工具参数和工具执行结果是一次请求内部的临时轨迹，也不写入 Memory，避免底层执行细节污染后续对话上下文并持续消耗 Token。
+Memory 按 conversation_id 隔离并保存用户可见的对话事实，包括用户消息和模型最终回复。System Prompt 属于应用配置，不写入 Memory。模型产生的工具调用、工具参数和工具执行结果是一次请求内部的临时轨迹，也不写入 Memory，避免底层执行细节污染后续对话上下文并持续消耗 Token。
 
-当前 ChatMemory 是进程运行期内存，只能在服务运行期间跨请求保留对话；服务重启后记录会丢失，它不属于数据库持久化。永久会话存储是后续独立能力，不能与当前实现混淆。
+正式运行使用 SQLiteChatMemory 持久化会话，服务重启后可以按原 conversation_id 恢复历史。用户消息和模型最终回复通过 append_turn 在同一个数据库事务中写入，模型或工具执行失败时不会留下半轮记录。ChatMemory 仍作为线程安全的内存实现保留，主要用于单元测试和轻量场景。
+
+SQLiteChatMemory 与 ChatMemory 都实现 ConversationMemory 协议。ChatService 只依赖该协议，不依赖具体数据库，因此未来可以替换为 PostgreSQL 或其他共享存储，而不重写聊天工作流。
 
 如果未来需要排查问题或满足合规要求，工具轨迹应进入独立的 Tool Execution Log。审计日志和聊天记忆具有不同的保留周期、查询方式与访问权限，不能混用同一个存储模型。
 

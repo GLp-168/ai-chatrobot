@@ -1,0 +1,107 @@
+"""聊天与会话 HTTP API 契约测试。"""
+
+import unittest
+from uuid import UUID, uuid4
+
+from fastapi.testclient import TestClient
+
+from app.core.dependencies import get_chat_service
+from app.main import app
+from app.schemas.conversation import ChatResult
+
+
+class FakeChatService:
+    def __init__(self) -> None:
+        self.messages: dict[str, list[dict[str, str]]] = {}
+        self.last_message: str | None = None
+
+    def chat(
+        self,
+        message: str,
+        conversation_id: UUID | None = None,
+    ) -> ChatResult:
+        resolved_id = str(conversation_id or uuid4())
+        self.last_message = message
+        self.messages.setdefault(resolved_id, []).extend(
+            [
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": "测试回复"},
+            ]
+        )
+        return ChatResult(conversation_id=resolved_id, reply="测试回复")
+
+    def get_history(self, conversation_id: UUID) -> list[dict[str, str]] | None:
+        return self.messages.get(str(conversation_id))
+
+    def clear_conversation(self, conversation_id: UUID) -> bool:
+        return self.messages.pop(str(conversation_id), None) is not None
+
+
+class ChatApiTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.service = FakeChatService()
+        app.dependency_overrides[get_chat_service] = lambda: self.service
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        app.dependency_overrides.clear()
+
+    def test_chat_creates_conversation_and_returns_id(self) -> None:
+        response = self.client.post("/chat/", json={"message": " 你好 "})
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        UUID(body["conversation_id"])
+        self.assertEqual(body["reply"], "测试回复")
+        self.assertEqual(self.service.last_message, "你好")
+
+    def test_existing_conversation_can_be_continued_and_queried(self) -> None:
+        conversation_id = str(uuid4())
+        chat_response = self.client.post(
+            "/chat/",
+            json={
+                "message": "继续聊天",
+                "conversation_id": conversation_id,
+            },
+        )
+        history_response = self.client.get(f"/conversations/{conversation_id}")
+
+        self.assertEqual(chat_response.json()["conversation_id"], conversation_id)
+        self.assertEqual(history_response.status_code, 200)
+        self.assertEqual(
+            history_response.json()["messages"],
+            [
+                {"role": "user", "content": "继续聊天"},
+                {"role": "assistant", "content": "测试回复"},
+            ],
+        )
+
+    def test_delete_removes_conversation_and_unknown_id_returns_404(self) -> None:
+        conversation_id = str(uuid4())
+        self.client.post(
+            "/chat/",
+            json={"message": "待删除", "conversation_id": conversation_id},
+        )
+
+        delete_response = self.client.delete(f"/conversations/{conversation_id}")
+        history_response = self.client.get(f"/conversations/{conversation_id}")
+        second_delete = self.client.delete(f"/conversations/{conversation_id}")
+
+        self.assertEqual(delete_response.status_code, 204)
+        self.assertEqual(delete_response.content, b"")
+        self.assertEqual(history_response.status_code, 404)
+        self.assertEqual(second_delete.status_code, 404)
+
+    def test_blank_message_and_invalid_conversation_id_are_rejected(self) -> None:
+        blank = self.client.post("/chat/", json={"message": "   "})
+        invalid_id = self.client.post(
+            "/chat/",
+            json={"message": "你好", "conversation_id": "not-a-uuid"},
+        )
+
+        self.assertEqual(blank.status_code, 422)
+        self.assertEqual(invalid_id.status_code, 422)
+
+
+if __name__ == "__main__":
+    unittest.main()

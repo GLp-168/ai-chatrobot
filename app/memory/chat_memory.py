@@ -1,45 +1,48 @@
-"""运行期聊天记录的存储与读取。"""
+"""供测试和轻量场景使用的内存多会话存储。"""
+
+from threading import RLock
 
 from app.schemas.message import ChatMessage
 
 
 class ChatMemory:
-    """在当前 Python 进程中保存一段对话的上下文。
+    """在当前 Python 进程内按 conversation_id 隔离聊天记录。
 
-    这一版 Memory 有意保持简单：它只管理消息，不关心 HTTP、Prompt、
-    大模型或数据库。服务重启后记录会丢失，这是运行期内存存储的预期行为。
+    正式运行默认使用 SQLiteChatMemory。本实现保留为快速、无外部 I/O 的测试
+    替身，并通过锁保证 FastAPI 线程池中的单次存储操作不会互相破坏。
     """
 
     def __init__(self) -> None:
-        # 使用私有属性，避免调用方绕过 add_* 方法直接修改内部状态。
-        self._messages: list[ChatMessage] = []
+        self._conversations: dict[str, list[ChatMessage]] = {}
+        self._lock = RLock()
 
-    def add_user_message(self, content: str) -> None:
-        """按 OpenAI 兼容格式保存一条用户消息。"""
-        self._messages.append(
-            {
-                "role": "user",
-                "content": content,
-            }
-        )
+    def get_messages(self, conversation_id: str) -> list[ChatMessage]:
+        """返回指定会话的深一层副本，避免调用方修改内部消息字典。"""
+        with self._lock:
+            messages = self._conversations.get(conversation_id, [])
+            return [message.copy() for message in messages]
 
-    def add_assistant_message(self, content: str) -> None:
-        """按 OpenAI 兼容格式保存一条 AI 回复。"""
-        self._messages.append(
-            {
-                "role": "assistant",
-                "content": content,
-            }
-        )
+    def append_turn(
+        self,
+        conversation_id: str,
+        user_content: str,
+        assistant_content: str,
+    ) -> None:
+        """在同一个锁区间追加完整一问一答。"""
+        with self._lock:
+            messages = self._conversations.setdefault(conversation_id, [])
+            messages.extend(
+                [
+                    {"role": "user", "content": user_content},
+                    {"role": "assistant", "content": assistant_content},
+                ]
+            )
 
-    def get_messages(self) -> list[ChatMessage]:
-        """返回当前全部消息的副本，并保持消息的原始顺序。
+    def conversation_exists(self, conversation_id: str) -> bool:
+        with self._lock:
+            return conversation_id in self._conversations
 
-        返回副本很重要：Provider 只应该读取上下文，不应该能够意外修改
-        Memory 的内部列表或其中的消息字典。
-        """
-        return [message.copy() for message in self._messages]
-
-    def clear(self) -> None:
-        """清空当前进程中保存的全部聊天记录。"""
-        self._messages.clear()
+    def clear(self, conversation_id: str) -> bool:
+        """只删除目标会话，不影响其他会话。"""
+        with self._lock:
+            return self._conversations.pop(conversation_id, None) is not None

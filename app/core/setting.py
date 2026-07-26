@@ -56,6 +56,10 @@ class Settings:
         "MODEL_EMPTY_RESPONSE_RETRIES",
         default=1,
     )
+    DATABASE_PATH = _get_project_path(
+        "DATABASE_PATH",
+        PROJECT_ROOT / "data" / "chatbot.db",
+    )
 
     # System Prompt 可以按部署环境覆盖；默认模板仍保留在代码仓库中接受版本管理。
     SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT

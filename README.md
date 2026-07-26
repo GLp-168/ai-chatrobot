@@ -11,7 +11,8 @@ A modern AI chatbot built with FastAPI.
 ## Features
 
 - Chat API
-- In-memory multi-turn conversation context
+- Multi-turn conversation context
+- Isolated persistent conversations backed by SQLite
 - Configurable system prompt and history window
 - Safe model tool calling with a current-time tool
 - Citation-ready local knowledge retrieval with BM25
@@ -32,6 +33,6 @@ A modern AI chatbot built with FastAPI.
 - [x] Prompt management pipeline
 - [x] Tool calling orchestration
 - [x] Local knowledge RAG
-- [ ] Persistent conversation history
+- [x] Persistent conversation history
 - [x] Unit tests
 - [ ] GitHub Actions
