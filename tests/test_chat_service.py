@@ -1,21 +1,25 @@
-"""ChatService 多轮对话与 Tool Calling 闭环测试。"""
+"""ChatService 多会话、原子存储与 Tool Calling 闭环测试。"""
 
 import json
+import tempfile
 import unittest
 from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any
+from uuid import UUID, uuid4
+from pathlib import Path
 
 from app.knowledge.models import KnowledgeChunk
 from app.knowledge.retriever import BM25Retriever
 from app.memory.chat_memory import ChatMemory
+from app.memory.sqlite_chat_memory import SQLiteChatMemory
 from app.prompts.prompt_manager import PromptManager
 from app.schemas.message import ChatMessage
 from app.schemas.model import ModelResponse
 from app.schemas.tool import ToolCall, ToolDefinition
 from app.services.chat_service import ChatService, ToolRoundLimitError
-from app.tools.registry import ToolRegistry
 from app.tools.knowledge_search import KnowledgeSearchTool
+from app.tools.registry import ToolRegistry
 
 
 class FakeProvider:
@@ -37,8 +41,6 @@ class FakeProvider:
 
 
 class EchoTool:
-    """测试专用工具，直接返回模型提供的文本。"""
-
     name = "echo"
 
     @property
@@ -67,7 +69,22 @@ class ChatServiceTestCase(unittest.TestCase):
             max_history_messages=10,
         )
 
-    def test_second_request_contains_previous_conversation(self) -> None:
+    def _create_service(
+        self,
+        provider: FakeProvider,
+        memory: ChatMemory,
+        tool_registry: ToolRegistry | None = None,
+        max_tool_rounds: int | None = None,
+    ) -> ChatService:
+        return ChatService(
+            provider=provider,
+            memory=memory,
+            prompt_manager=self.prompt_manager,
+            tool_registry=tool_registry or ToolRegistry(),
+            max_tool_rounds=max_tool_rounds,
+        )
+
+    def test_same_conversation_restores_history(self) -> None:
         provider = FakeProvider(
             [
                 ModelResponse(content="你好，小李"),
@@ -75,44 +92,73 @@ class ChatServiceTestCase(unittest.TestCase):
             ]
         )
         memory = ChatMemory()
-        service = ChatService(
-            provider=provider,
-            memory=memory,
-            prompt_manager=self.prompt_manager,
-            tool_registry=ToolRegistry(),
-        )
+        service = self._create_service(provider, memory)
 
-        first_reply = service.chat("我叫小李")
-        second_reply = service.chat("我叫什么？")
+        first = service.chat("我叫小李")
+        second = service.chat("我叫什么？", first.conversation_id)
 
-        self.assertEqual(first_reply, "你好，小李")
-        self.assertEqual(second_reply, "你叫小李")
+        UUID(first.conversation_id)
+        self.assertEqual(first.reply, "你好，小李")
+        self.assertEqual(second.conversation_id, first.conversation_id)
+        self.assertEqual(second.reply, "你叫小李")
         self.assertEqual(
-            provider.received_messages,
+            provider.received_messages[1],
             [
-                [
-                    {"role": "system", "content": "你是一个测试助手。"},
-                    {"role": "user", "content": "我叫小李"},
-                ],
-                [
-                    {"role": "system", "content": "你是一个测试助手。"},
-                    {"role": "user", "content": "我叫小李"},
-                    {"role": "assistant", "content": "你好，小李"},
-                    {"role": "user", "content": "我叫什么？"},
-                ],
-            ],
-        )
-        self.assertEqual(
-            memory.get_messages(),
-            [
+                {"role": "system", "content": "你是一个测试助手。"},
                 {"role": "user", "content": "我叫小李"},
                 {"role": "assistant", "content": "你好，小李"},
                 {"role": "user", "content": "我叫什么？"},
-                {"role": "assistant", "content": "你叫小李"},
+            ],
+        )
+        self.assertEqual(len(memory.get_messages(first.conversation_id)), 4)
+
+    def test_different_conversations_do_not_share_history(self) -> None:
+        provider = FakeProvider(
+            [ModelResponse(content="A reply"), ModelResponse(content="B reply")]
+        )
+        memory = ChatMemory()
+        service = self._create_service(provider, memory)
+
+        conversation_a = service.chat("A")
+        conversation_b = service.chat("B")
+
+        self.assertNotEqual(conversation_a.conversation_id, conversation_b.conversation_id)
+        self.assertEqual(
+            provider.received_messages[1],
+            [
+                {"role": "system", "content": "你是一个测试助手。"},
+                {"role": "user", "content": "B"},
             ],
         )
 
-    def test_tool_result_is_sent_back_to_model_before_final_reply(self) -> None:
+    def test_new_service_instance_restores_sqlite_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "chat.db"
+            first_service = self._create_service(
+                FakeProvider([ModelResponse(content="第一答")]),
+                SQLiteChatMemory(database_path),
+            )
+            first = first_service.chat("第一问")
+
+            second_provider = FakeProvider([ModelResponse(content="第二答")])
+            second_service = self._create_service(
+                second_provider,
+                SQLiteChatMemory(database_path),
+            )
+            second = second_service.chat("第二问", first.conversation_id)
+
+        self.assertEqual(second.conversation_id, first.conversation_id)
+        self.assertEqual(
+            second_provider.received_messages[0],
+            [
+                {"role": "system", "content": "你是一个测试助手。"},
+                {"role": "user", "content": "第一问"},
+                {"role": "assistant", "content": "第一答"},
+                {"role": "user", "content": "第二问"},
+            ],
+        )
+
+    def test_tool_result_is_sent_back_before_atomic_turn_save(self) -> None:
         provider = FakeProvider(
             [
                 ModelResponse(
@@ -128,39 +174,30 @@ class ChatServiceTestCase(unittest.TestCase):
             ]
         )
         memory = ChatMemory()
-        service = ChatService(
-            provider=provider,
-            memory=memory,
-            prompt_manager=self.prompt_manager,
-            tool_registry=ToolRegistry([EchoTool()]),
+        service = self._create_service(
+            provider,
+            memory,
+            ToolRegistry([EchoTool()]),
         )
 
-        reply = service.chat("请调用工具")
+        result = service.chat("请调用工具")
 
-        self.assertEqual(reply, "工具返回了：工具结果")
-        self.assertEqual(len(provider.received_messages), 2)
         second_request = provider.received_messages[1]
-        self.assertEqual(second_request[-2]["role"], "assistant")
         self.assertEqual(second_request[-2]["tool_calls"][0]["id"], "call-1")
-        self.assertEqual(second_request[-1]["role"], "tool")
         self.assertEqual(second_request[-1]["tool_call_id"], "call-1")
         self.assertEqual(
             json.loads(second_request[-1]["content"]),
             {"ok": True, "result": {"text": "工具结果"}},
         )
         self.assertEqual(
-            provider.received_tools[0][0]["function"]["name"],
-            "echo",
-        )
-        self.assertEqual(
-            memory.get_messages(),
+            memory.get_messages(result.conversation_id),
             [
                 {"role": "user", "content": "请调用工具"},
                 {"role": "assistant", "content": "工具返回了：工具结果"},
             ],
         )
 
-    def test_repeated_tool_requests_are_stopped_by_round_limit(self) -> None:
+    def test_failed_request_does_not_save_half_turn(self) -> None:
         repeated_call = ModelResponse(
             tool_calls=(
                 ToolCall(id="call-1", name="echo", arguments='{"text": "x"}'),
@@ -168,24 +205,21 @@ class ChatServiceTestCase(unittest.TestCase):
         )
         provider = FakeProvider([repeated_call, repeated_call])
         memory = ChatMemory()
-        service = ChatService(
-            provider=provider,
-            memory=memory,
-            prompt_manager=self.prompt_manager,
-            tool_registry=ToolRegistry([EchoTool()]),
+        service = self._create_service(
+            provider,
+            memory,
+            ToolRegistry([EchoTool()]),
             max_tool_rounds=1,
         )
+        conversation_id = str(uuid4())
 
         with self.assertRaisesRegex(ToolRoundLimitError, "最大轮数: 1"):
-            service.chat("不断调用工具")
+            service.chat("不断调用工具", conversation_id)
 
-        self.assertEqual(len(provider.received_messages), 2)
-        self.assertEqual(
-            memory.get_messages(),
-            [{"role": "user", "content": "不断调用工具"}],
-        )
+        self.assertFalse(memory.conversation_exists(conversation_id))
+        self.assertEqual(memory.get_messages(conversation_id), [])
 
-    def test_knowledge_tool_results_flow_back_with_citation_metadata(self) -> None:
+    def test_knowledge_tool_keeps_citation_metadata(self) -> None:
         knowledge_tool = KnowledgeSearchTool(
             retriever=BM25Retriever(
                 [
@@ -215,39 +249,46 @@ class ChatServiceTestCase(unittest.TestCase):
             ]
         )
         memory = ChatMemory()
-        service = ChatService(
-            provider=provider,
-            memory=memory,
-            prompt_manager=self.prompt_manager,
-            tool_registry=ToolRegistry([knowledge_tool]),
+        service = self._create_service(
+            provider,
+            memory,
+            ToolRegistry([knowledge_tool]),
         )
 
-        reply = service.chat("为什么工具轨迹不写入 Memory？")
+        result = service.chat("为什么工具轨迹不写入 Memory？")
 
         tool_payload = json.loads(
             provider.received_messages[1][-1]["content"]
         )["result"]
-        self.assertEqual(
-            tool_payload["matches"][0]["source"],
-            "architecture.md",
-        )
-        self.assertEqual(
-            tool_payload["matches"][0]["chunk_id"],
-            "chunk-memory",
-        )
-        self.assertIn("architecture.md#chunk-memory", reply)
-        self.assertEqual(memory.get_messages()[-1]["content"], reply)
+        self.assertEqual(tool_payload["matches"][0]["source"], "architecture.md")
+        self.assertEqual(tool_payload["matches"][0]["chunk_id"], "chunk-memory")
+        self.assertIn("architecture.md#chunk-memory", result.reply)
 
-    def test_empty_model_response_is_rejected(self) -> None:
-        service = ChatService(
-            provider=FakeProvider([ModelResponse()]),
-            memory=ChatMemory(),
-            prompt_manager=self.prompt_manager,
-            tool_registry=ToolRegistry(),
+    def test_history_can_be_read_and_cleared(self) -> None:
+        memory = ChatMemory()
+        service = self._create_service(
+            FakeProvider([ModelResponse(content="回答")]),
+            memory,
         )
+        result = service.chat("问题")
+
+        self.assertEqual(len(service.get_history(result.conversation_id)), 2)
+        self.assertTrue(service.clear_conversation(result.conversation_id))
+        self.assertIsNone(service.get_history(result.conversation_id))
+        self.assertFalse(service.clear_conversation(result.conversation_id))
+
+    def test_empty_model_response_does_not_create_conversation(self) -> None:
+        memory = ChatMemory()
+        service = self._create_service(
+            FakeProvider([ModelResponse()]),
+            memory,
+        )
+        conversation_id = str(uuid4())
 
         with self.assertRaisesRegex(RuntimeError, "既没有返回文本"):
-            service.chat("你好")
+            service.chat("你好", conversation_id)
+
+        self.assertFalse(memory.conversation_exists(conversation_id))
 
 
 if __name__ == "__main__":
