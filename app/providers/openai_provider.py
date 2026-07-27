@@ -8,6 +8,7 @@ from app.core.setting import Settings
 from app.schemas.message import ChatMessage
 from app.schemas.model import ModelResponse
 from app.schemas.tool import ToolCall, ToolDefinition
+from app.schemas.usage import TokenUsage
 
 
 class InvalidModelResponseError(RuntimeError):
@@ -71,4 +72,33 @@ class OpenAIProvider:
         return ModelResponse(
             content=message.content,
             tool_calls=tool_calls,
+            usage=self._extract_usage(response),
+        )
+
+    @staticmethod
+    def _extract_usage(response: object) -> TokenUsage:
+        """把可选的 OpenAI 兼容用量字段转换成领域对象。
+
+        部分本地模型或第三方兼容接口不会返回 usage。缺失值按零处理，不能因为
+        计量信息缺失而让一次已经成功的聊天失败。
+        """
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            return TokenUsage()
+
+        prompt_tokens = max(0, int(getattr(usage, "prompt_tokens", 0) or 0))
+        completion_tokens = max(
+            0,
+            int(getattr(usage, "completion_tokens", 0) or 0),
+        )
+        raw_total_tokens = getattr(usage, "total_tokens", None)
+        total_tokens = (
+            prompt_tokens + completion_tokens
+            if raw_total_tokens is None
+            else max(0, int(raw_total_tokens))
+        )
+        return TokenUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
         )

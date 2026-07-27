@@ -1,9 +1,10 @@
 """Provider 返回给业务层的统一模型响应。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.schemas.message import ChatMessage
 from app.schemas.tool import ToolCall
+from app.schemas.usage import TokenUsage
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class ModelResponse:
 
     content: str | None = None
     tool_calls: tuple[ToolCall, ...] = ()
+    usage: TokenUsage = field(default_factory=TokenUsage)
 
     @property
     def requests_tools(self) -> bool:

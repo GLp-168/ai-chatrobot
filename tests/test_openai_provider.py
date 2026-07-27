@@ -51,7 +51,14 @@ class OpenAIProviderTestCase(unittest.TestCase):
 
     def test_text_response_is_converted(self) -> None:
         message = SimpleNamespace(content="普通回答", tool_calls=None)
-        response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=message)],
+            usage=SimpleNamespace(
+                prompt_tokens=12,
+                completion_tokens=5,
+                total_tokens=17,
+            ),
+        )
         client = FakeClient(response)
         provider = OpenAIProvider(client=client)
 
@@ -59,7 +66,21 @@ class OpenAIProviderTestCase(unittest.TestCase):
 
         self.assertEqual(result.content, "普通回答")
         self.assertFalse(result.requests_tools)
+        self.assertEqual(result.usage.prompt_tokens, 12)
+        self.assertEqual(result.usage.completion_tokens, 5)
+        self.assertEqual(result.usage.total_tokens, 17)
         self.assertNotIn("tools", client.completions.request)
+
+    def test_missing_usage_is_normalized_to_zero(self) -> None:
+        message = SimpleNamespace(content="没有用量字段", tool_calls=None)
+        response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        provider = OpenAIProvider(client=FakeClient(response))
+
+        result = provider.chat([{"role": "user", "content": "你好"}])
+
+        self.assertEqual(result.usage.prompt_tokens, 0)
+        self.assertEqual(result.usage.completion_tokens, 0)
+        self.assertEqual(result.usage.total_tokens, 0)
 
     def test_tool_calls_and_definitions_are_converted(self) -> None:
         sdk_tool_call = SimpleNamespace(

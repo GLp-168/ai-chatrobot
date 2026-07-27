@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from app.core.dependencies import get_chat_service
-from app.schemas.chat import ChatRequest, ChatResponse
+from app.schemas.chat import ChatRequest, ChatResponse, UsageResponse
 from app.services.chat_service import ChatService
 
 
@@ -24,4 +24,11 @@ def chat(
     return ChatResponse(
         conversation_id=result.conversation_id,
         reply=result.reply,
+        usage=UsageResponse(
+            prompt_tokens=result.usage.prompt_tokens,
+            completion_tokens=result.usage.completion_tokens,
+            total_tokens=result.usage.total_tokens,
+            model_calls=result.usage.model_calls,
+            tool_calls=result.usage.tool_calls,
+        ),
     )

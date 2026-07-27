@@ -27,3 +27,9 @@ PromptManager 将 System Prompt 与最近聊天历史组合成发送给模型的
 ## Knowledge RAG 的定位
 
 知识库检索通过 search_knowledge_base 工具按需触发。普通聊天不强制检索；涉及项目私有知识、架构决策或内部文档时，模型应调用知识工具。检索结果必须携带 source 和 chunk_id，最终回答应引用这些真实来源，不能伪造不存在的文档。
+
+## 可观测性的边界
+
+每个 HTTP 请求由服务端生成 request_id，并通过上下文变量自动关联该请求产生的应用日志。日志采用 JSON 格式，记录路由、状态码、各生命周期节点耗时、模型调用次数、工具名称和 Token 用量，但不记录用户消息、完整 Prompt、工具参数、工具结果或模型回答。日志是运行证据，不是第二份聊天数据库。
+
+Provider 负责把厂商 Token 数据转换为统一 TokenUsage；ChatService 负责聚合一次请求中多轮模型与工具调用的用量。HTTP 中间件不理解模型概念，Provider 也不依赖 FastAPI，因此未来可以分别接入 OpenTelemetry 链路和不同模型厂商。
