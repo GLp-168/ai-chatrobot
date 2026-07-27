@@ -21,9 +21,18 @@ class ChatRequest(BaseModel):
         return cleaned
 
 
+class UsageResponse(BaseModel):
+    prompt_tokens: int = Field(ge=0)
+    completion_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    model_calls: int = Field(ge=0)
+    tool_calls: int = Field(ge=0)
+
+
 class ChatResponse(BaseModel):
     conversation_id: UUID
     reply: str
+    usage: UsageResponse
 
 
 class ConversationMessage(BaseModel):

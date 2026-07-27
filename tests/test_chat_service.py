@@ -17,6 +17,7 @@ from app.prompts.prompt_manager import PromptManager
 from app.schemas.message import ChatMessage
 from app.schemas.model import ModelResponse
 from app.schemas.tool import ToolCall, ToolDefinition
+from app.schemas.usage import TokenUsage
 from app.services.chat_service import ChatService, ToolRoundLimitError
 from app.tools.knowledge_search import KnowledgeSearchTool
 from app.tools.registry import ToolRegistry
@@ -122,7 +123,10 @@ class ChatServiceTestCase(unittest.TestCase):
         conversation_a = service.chat("A")
         conversation_b = service.chat("B")
 
-        self.assertNotEqual(conversation_a.conversation_id, conversation_b.conversation_id)
+        self.assertNotEqual(
+            conversation_a.conversation_id,
+            conversation_b.conversation_id,
+        )
         self.assertEqual(
             provider.received_messages[1],
             [
@@ -168,9 +172,21 @@ class ChatServiceTestCase(unittest.TestCase):
                             name="echo",
                             arguments='{"text": "工具结果"}',
                         ),
-                    )
+                    ),
+                    usage=TokenUsage(
+                        prompt_tokens=10,
+                        completion_tokens=2,
+                        total_tokens=12,
+                    ),
                 ),
-                ModelResponse(content="工具返回了：工具结果"),
+                ModelResponse(
+                    content="工具返回了：工具结果",
+                    usage=TokenUsage(
+                        prompt_tokens=20,
+                        completion_tokens=3,
+                        total_tokens=23,
+                    ),
+                ),
             ]
         )
         memory = ChatMemory()
@@ -196,6 +212,23 @@ class ChatServiceTestCase(unittest.TestCase):
                 {"role": "assistant", "content": "工具返回了：工具结果"},
             ],
         )
+        self.assertEqual(result.usage.prompt_tokens, 30)
+        self.assertEqual(result.usage.completion_tokens, 5)
+        self.assertEqual(result.usage.total_tokens, 35)
+        self.assertEqual(result.usage.model_calls, 2)
+        self.assertEqual(result.usage.tool_calls, 1)
+
+    def test_observability_logs_do_not_copy_message_content(self) -> None:
+        secret_message = "不要把这句话写进日志"
+        service = self._create_service(
+            FakeProvider([ModelResponse(content="安全回答")]),
+            ChatMemory(),
+        )
+
+        with self.assertLogs("app.services.chat_service", level="INFO") as logs:
+            service.chat(secret_message)
+
+        self.assertNotIn(secret_message, "\n".join(logs.output))
 
     def test_failed_request_does_not_save_half_turn(self) -> None:
         repeated_call = ModelResponse(

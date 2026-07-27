@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core.dependencies import get_chat_service
 from app.main import app
+from app.observability.context import get_request_id
 from app.schemas.conversation import ChatResult
 
 
@@ -14,6 +15,7 @@ class FakeChatService:
     def __init__(self) -> None:
         self.messages: dict[str, list[dict[str, str]]] = {}
         self.last_message: str | None = None
+        self.last_request_id: str | None = None
 
     def chat(
         self,
@@ -22,6 +24,7 @@ class FakeChatService:
     ) -> ChatResult:
         resolved_id = str(conversation_id or uuid4())
         self.last_message = message
+        self.last_request_id = get_request_id()
         self.messages.setdefault(resolved_id, []).extend(
             [
                 {"role": "user", "content": message},
@@ -53,7 +56,31 @@ class ChatApiTestCase(unittest.TestCase):
         body = response.json()
         UUID(body["conversation_id"])
         self.assertEqual(body["reply"], "测试回复")
+        self.assertEqual(
+            body["usage"],
+            {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "model_calls": 0,
+                "tool_calls": 0,
+            },
+        )
         self.assertEqual(self.service.last_message, "你好")
+        request_id = response.headers["X-Request-ID"]
+        UUID(request_id)
+        self.assertEqual(self.service.last_request_id, request_id)
+
+    def test_each_http_request_receives_a_different_request_id(self) -> None:
+        first = self.client.get("/health")
+        second = self.client.get("/health")
+
+        UUID(first.headers["X-Request-ID"])
+        UUID(second.headers["X-Request-ID"])
+        self.assertNotEqual(
+            first.headers["X-Request-ID"],
+            second.headers["X-Request-ID"],
+        )
 
     def test_existing_conversation_can_be_continued_and_queried(self) -> None:
         conversation_id = str(uuid4())

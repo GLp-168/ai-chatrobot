@@ -60,6 +60,9 @@ class Settings:
         "DATABASE_PATH",
         PROJECT_ROOT / "data" / "chatbot.db",
     )
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+    if LOG_LEVEL not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        raise ValueError(f"环境变量 LOG_LEVEL 不是有效日志级别: {LOG_LEVEL!r}")
 
     # System Prompt 可以按部署环境覆盖；默认模板仍保留在代码仓库中接受版本管理。
     SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT

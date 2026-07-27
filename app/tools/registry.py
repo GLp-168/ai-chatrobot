@@ -1,10 +1,14 @@
 """工具白名单注册、定义导出与安全分发。"""
 
 import json
+import logging
 from copy import deepcopy
 
 from app.schemas.tool import ToolCall, ToolDefinition, ToolExecutionResult
 from app.tools.base import Tool
+
+
+logger = logging.getLogger(__name__)
 
 
 class ToolRegistry:
@@ -50,6 +54,11 @@ class ToolRegistry:
             return self._failure(tool_call, str(exc) or "工具执行失败")
         except Exception:
             # 未预期异常可能包含内部实现或敏感信息，不能原样暴露给模型。
+            # 但服务端仍要保留堆栈供排障；日志只记录白名单工具名，不记录参数。
+            logger.exception(
+                "tool_execution_failed",
+                extra={"tool_name": tool_call.name},
+            )
             return self._failure(tool_call, "工具执行失败")
 
         return ToolExecutionResult(
