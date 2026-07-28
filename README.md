@@ -11,6 +11,7 @@ A modern AI chatbot built with FastAPI.
 ## Features
 
 - Chat API
+- Server-Sent Events streaming chat API
 - Multi-turn conversation context
 - Isolated persistent conversations backed by SQLite
 - Correlated JSON logs with request latency and token usage
@@ -36,5 +37,6 @@ A modern AI chatbot built with FastAPI.
 - [x] Local knowledge RAG
 - [x] Persistent conversation history
 - [x] AI request observability
+- [x] Streaming chat responses
 - [x] Unit tests
 - [ ] GitHub Actions

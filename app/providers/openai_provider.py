@@ -1,12 +1,13 @@
 """OpenAI 兼容大模型的访问适配器。"""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from openai import OpenAI
 
 from app.core.setting import Settings
 from app.schemas.message import ChatMessage
 from app.schemas.model import ModelResponse
+from app.schemas.streaming import ModelStreamEvent, ToolCallDelta
 from app.schemas.tool import ToolCall, ToolDefinition
 from app.schemas.usage import TokenUsage
 
@@ -42,12 +43,7 @@ class OpenAIProvider:
         tools: Sequence[ToolDefinition] | None = None,
     ) -> ModelResponse:
         """调用兼容 API，并把厂商响应转换成应用领域对象。"""
-        request: dict[str, object] = {
-            "model": Settings.MODEL_NAME,
-            "messages": messages,
-        }
-        if tools:
-            request["tools"] = list(tools)
+        request = self._build_request(messages, tools)
 
         for _ in range(self._empty_response_retries + 1):
             response = self.client.chat.completions.create(**request)
@@ -74,6 +70,73 @@ class OpenAIProvider:
             tool_calls=tool_calls,
             usage=self._extract_usage(response),
         )
+
+    def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        tools: Sequence[ToolDefinition] | None = None,
+    ) -> Iterator[ModelStreamEvent]:
+        """把 OpenAI 兼容流转换成内容、工具调用和用量增量。
+
+        SDK 流对象必须在客户端断开时关闭，否则连接可能一直占用连接池。
+        ``stream_options`` 请求最终 usage chunk；不返回 usage 的兼容服务仍可
+        正常完成，只是本次流式请求的 Token 数显示为零。
+        """
+        request = self._build_request(messages, tools)
+        request["stream"] = True
+        if Settings.STREAM_INCLUDE_USAGE:
+            request["stream_options"] = {"include_usage": True}
+        stream = self.client.chat.completions.create(**request)
+
+        try:
+            for chunk in stream:
+                choices = getattr(chunk, "choices", None) or []
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    if delta is not None:
+                        content = getattr(delta, "content", None)
+                        if content:
+                            yield ModelStreamEvent(content_delta=content)
+
+                        for tool_call in getattr(delta, "tool_calls", None) or []:
+                            function = getattr(tool_call, "function", None)
+                            yield ModelStreamEvent(
+                                tool_call_delta=ToolCallDelta(
+                                    index=int(getattr(tool_call, "index", 0) or 0),
+                                    id=getattr(tool_call, "id", None),
+                                    name=(
+                                        getattr(function, "name", None)
+                                        if function is not None
+                                        else None
+                                    ),
+                                    arguments=(
+                                        getattr(function, "arguments", None)
+                                        if function is not None
+                                        else None
+                                    ),
+                                )
+                            )
+
+                usage = self._extract_usage(chunk)
+                if usage != TokenUsage():
+                    yield ModelStreamEvent(usage=usage)
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+
+    @staticmethod
+    def _build_request(
+        messages: list[ChatMessage],
+        tools: Sequence[ToolDefinition] | None,
+    ) -> dict[str, object]:
+        request: dict[str, object] = {
+            "model": Settings.MODEL_NAME,
+            "messages": messages,
+        }
+        if tools:
+            request["tools"] = list(tools)
+        return request
 
     @staticmethod
     def _extract_usage(response: object) -> TokenUsage:

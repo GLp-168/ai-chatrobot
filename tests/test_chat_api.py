@@ -1,6 +1,7 @@
 """聊天与会话 HTTP API 契约测试。"""
 
 import unittest
+from collections.abc import Iterator
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from app.core.dependencies import get_chat_service
 from app.main import app
 from app.observability.context import get_request_id
 from app.schemas.conversation import ChatResult
+from app.schemas.streaming import ChatStreamEvent
 
 
 class FakeChatService:
@@ -35,6 +37,30 @@ class FakeChatService:
 
     def get_history(self, conversation_id: UUID) -> list[dict[str, str]] | None:
         return self.messages.get(str(conversation_id))
+
+    def stream_chat(
+        self,
+        message: str,
+        conversation_id: UUID | None = None,
+    ) -> Iterator[ChatStreamEvent]:
+        resolved_id = str(conversation_id or uuid4())
+        self.last_request_id = get_request_id()
+        yield ChatStreamEvent(
+            event="conversation",
+            data={"conversation_id": resolved_id},
+        )
+        yield ChatStreamEvent(event="delta", data={"content": "流式回复"})
+        yield ChatStreamEvent(
+            event="usage",
+            data={
+                "prompt_tokens": 3,
+                "completion_tokens": 2,
+                "total_tokens": 5,
+                "model_calls": 1,
+                "tool_calls": 0,
+            },
+        )
+        yield ChatStreamEvent(event="done")
 
     def clear_conversation(self, conversation_id: UUID) -> bool:
         return self.messages.pop(str(conversation_id), None) is not None
@@ -81,6 +107,30 @@ class ChatApiTestCase(unittest.TestCase):
             first.headers["X-Request-ID"],
             second.headers["X-Request-ID"],
         )
+
+    def test_stream_endpoint_uses_sse_contract(self) -> None:
+        response = self.client.post(
+            "/chat/stream",
+            json={"message": "流式聊天"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response.headers["content-type"].startswith("text/event-stream")
+        )
+        self.assertEqual(response.headers["cache-control"], "no-cache")
+        self.assertEqual(response.headers["x-accel-buffering"], "no")
+        UUID(response.headers["X-Request-ID"])
+        self.assertEqual(
+            self.service.last_request_id,
+            response.headers["X-Request-ID"],
+        )
+        self.assertIn("event: conversation\n", response.text)
+        self.assertIn(
+            'event: delta\ndata: {"content":"流式回复"}\n\n',
+            response.text,
+        )
+        self.assertTrue(response.text.endswith("event: done\ndata: {}\n\n"))
 
     def test_existing_conversation_can_be_continued_and_queried(self) -> None:
         conversation_id = str(uuid4())
