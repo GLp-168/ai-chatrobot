@@ -38,6 +38,18 @@ def _get_non_negative_int(name: str, default: int) -> int:
     return value
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    """读取常见布尔环境变量，并拒绝容易误解的拼写。"""
+    raw_value = os.getenv(name, str(default)).strip().lower()
+    if raw_value in {"1", "true", "yes", "on"}:
+        return True
+    if raw_value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(
+        f"环境变量 {name} 必须是 true/false，当前值为 {raw_value!r}"
+    )
+
+
 def _get_project_path(name: str, default: Path) -> Path:
     """读取路径配置；相对路径始终以项目根目录为基准。"""
     configured = Path(os.getenv(name) or default).expanduser()
@@ -56,6 +68,7 @@ class Settings:
         "MODEL_EMPTY_RESPONSE_RETRIES",
         default=1,
     )
+    STREAM_INCLUDE_USAGE = _get_bool("STREAM_INCLUDE_USAGE", default=True)
     DATABASE_PATH = _get_project_path(
         "DATABASE_PATH",
         PROJECT_ROOT / "data" / "chatbot.db",

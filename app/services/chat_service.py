@@ -1,6 +1,7 @@
 """无会话状态的聊天业务编排、Tool Calling 与使用量聚合。"""
 
 import logging
+from collections.abc import Generator, Iterator
 from time import perf_counter
 from uuid import UUID, uuid4
 
@@ -12,7 +13,9 @@ from app.providers.base import ChatProvider
 from app.providers.openai_provider import OpenAIProvider
 from app.schemas.conversation import ChatResult
 from app.schemas.message import ChatMessage
+from app.schemas.streaming import ChatStreamEvent
 from app.schemas.usage import ChatUsage, TokenUsage
+from app.services.model_stream import assemble_model_stream
 from app.tools.defaults import create_default_tool_registry
 from app.tools.registry import ToolRegistry
 
@@ -104,6 +107,64 @@ class ChatService:
                 },
             )
             raise
+
+    def stream_chat(
+        self,
+        message: str,
+        conversation_id: str | UUID | None = None,
+    ) -> Iterator[ChatStreamEvent]:
+        """持续输出聊天事件，并且只在完整成功后保存一问一答。
+
+        这是一个惰性生成器：客户端开始读取响应后，模型请求才真正发生。若客户端
+        中途断开，Python 会关闭生成器并触发 GeneratorExit，后续数据库写入不会
+        执行，因此 Memory 中不会出现用户看不完整的回答。
+        """
+        resolved_id = self._resolve_conversation_id(conversation_id)
+        started_at = perf_counter()
+        logger.info(
+            "stream_chat_started",
+            extra={"conversation_id": resolved_id},
+        )
+
+        yield ChatStreamEvent(
+            event="conversation",
+            data={"conversation_id": resolved_id},
+        )
+
+        try:
+            history = self.memory.get_messages(resolved_id)
+            yield from self._complete_stream_chat(
+                message=message,
+                conversation_id=resolved_id,
+                history=history,
+                started_at=started_at,
+            )
+        except GeneratorExit:
+            logger.info(
+                "stream_chat_cancelled",
+                extra={
+                    "conversation_id": resolved_id,
+                    "duration_ms": self._elapsed_ms(started_at),
+                },
+            )
+            raise
+        except Exception:
+            # HTTP 响应头可能已经发送，不能再把状态码改为 500。流式协议必须
+            # 使用安全的业务事件通知客户端，同时把真实堆栈留在服务端日志。
+            logger.exception(
+                "stream_chat_failed",
+                extra={
+                    "conversation_id": resolved_id,
+                    "duration_ms": self._elapsed_ms(started_at),
+                },
+            )
+            yield ChatStreamEvent(
+                event="error",
+                data={
+                    "code": "stream_failed",
+                    "message": "流式回答未能完成，本轮对话未保存",
+                },
+            )
 
     def _complete_chat(
         self,
@@ -205,6 +266,124 @@ class ChatService:
                 tool_calls += 1
                 logger.info(
                     "tool_call_completed",
+                    extra={
+                        "conversation_id": conversation_id,
+                        "tool_name": tool_call.name,
+                        "success": execution_result.success,
+                        "duration_ms": self._elapsed_ms(tool_started_at),
+                    },
+                )
+                prompt_messages.append(execution_result.to_message())
+
+            completed_tool_rounds += 1
+
+    def _complete_stream_chat(
+        self,
+        message: str,
+        conversation_id: str,
+        history: list[ChatMessage],
+        started_at: float,
+    ) -> Generator[ChatStreamEvent, None, None]:
+        """完成支持 Tool Calling 的流式模型循环。"""
+        current_message: ChatMessage = {"role": "user", "content": message}
+        prompt_messages = self.prompt_manager.build_messages(
+            [*history, current_message]
+        )
+        tool_definitions = self.tool_registry.get_definitions()
+        completed_tool_rounds = 0
+        model_calls = 0
+        tool_calls = 0
+        token_usage = TokenUsage()
+
+        while True:
+            model_started_at = perf_counter()
+            try:
+                model_response = yield from assemble_model_stream(
+                    self.provider.stream_chat(
+                        prompt_messages,
+                        tools=tool_definitions,
+                    )
+                )
+            except GeneratorExit:
+                raise
+            except Exception:
+                logger.exception(
+                    "stream_model_call_failed",
+                    extra={
+                        "conversation_id": conversation_id,
+                        "model_call": model_calls + 1,
+                        "duration_ms": self._elapsed_ms(model_started_at),
+                    },
+                )
+                raise
+
+            model_calls += 1
+            token_usage += model_response.usage
+            logger.info(
+                "stream_model_call_completed",
+                extra={
+                    "conversation_id": conversation_id,
+                    "model_call": model_calls,
+                    "duration_ms": self._elapsed_ms(model_started_at),
+                    "total_tokens": model_response.usage.total_tokens,
+                    "requested_tools": model_response.requests_tools,
+                },
+            )
+
+            if not model_response.requests_tools:
+                reply = model_response.content
+                if reply is None or not reply.strip():
+                    raise RuntimeError("模型流没有返回文本或工具调用")
+
+                # append_turn 是流式工作流的提交点。它必须位于完整消费模型流之后，
+                # 但位于 usage/done 之前，保证 done 永远代表回复已经可靠保存。
+                self.memory.append_turn(
+                    conversation_id=conversation_id,
+                    user_content=message,
+                    assistant_content=reply,
+                )
+                usage = ChatUsage(
+                    prompt_tokens=token_usage.prompt_tokens,
+                    completion_tokens=token_usage.completion_tokens,
+                    total_tokens=token_usage.total_tokens,
+                    model_calls=model_calls,
+                    tool_calls=tool_calls,
+                )
+                logger.info(
+                    "stream_chat_completed",
+                    extra={
+                        "conversation_id": conversation_id,
+                        "duration_ms": self._elapsed_ms(started_at),
+                        "model_calls": usage.model_calls,
+                        "tool_calls": usage.tool_calls,
+                        "total_tokens": usage.total_tokens,
+                    },
+                )
+                yield ChatStreamEvent(
+                    event="usage",
+                    data={
+                        "prompt_tokens": usage.prompt_tokens,
+                        "completion_tokens": usage.completion_tokens,
+                        "total_tokens": usage.total_tokens,
+                        "model_calls": usage.model_calls,
+                        "tool_calls": usage.tool_calls,
+                    },
+                )
+                yield ChatStreamEvent(event="done")
+                return
+
+            if completed_tool_rounds >= self.max_tool_rounds:
+                raise ToolRoundLimitError(
+                    f"工具调用超过最大轮数: {self.max_tool_rounds}"
+                )
+
+            prompt_messages.append(model_response.to_assistant_message())
+            for tool_call in model_response.tool_calls:
+                tool_started_at = perf_counter()
+                execution_result = self.tool_registry.execute(tool_call)
+                tool_calls += 1
+                logger.info(
+                    "stream_tool_call_completed",
                     extra={
                         "conversation_id": conversation_id,
                         "tool_name": tool_call.name,

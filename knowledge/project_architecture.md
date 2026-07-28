@@ -33,3 +33,9 @@ PromptManager 将 System Prompt 与最近聊天历史组合成发送给模型的
 每个 HTTP 请求由服务端生成 request_id，并通过上下文变量自动关联该请求产生的应用日志。日志采用 JSON 格式，记录路由、状态码、各生命周期节点耗时、模型调用次数、工具名称和 Token 用量，但不记录用户消息、完整 Prompt、工具参数、工具结果或模型回答。日志是运行证据，不是第二份聊天数据库。
 
 Provider 负责把厂商 Token 数据转换为统一 TokenUsage；ChatService 负责聚合一次请求中多轮模型与工具调用的用量。HTTP 中间件不理解模型概念，Provider 也不依赖 FastAPI，因此未来可以分别接入 OpenTelemetry 链路和不同模型厂商。
+
+## 流式响应的一致性
+
+流式聊天使用 POST /chat/stream 返回 Server-Sent Events。Provider 把厂商 chunk 转换为内容、工具调用和 Token 用量三类领域增量；ChatService 负责重组工具参数、执行工具闭环，并向传输层输出 conversation、delta、usage、done 或 error 事件。SSE 编码留在 Router，Service 不依赖 HTTP 协议。
+
+模型生成完整回答后，ChatService 才通过 append_turn 原子保存用户消息和最终回复。客户端中途断开、模型流中途失败或工具循环超限时都不写入 Memory。HTTP 响应开始后状态码无法再改变，因此流运行期错误使用 error 事件表达，真实异常只写入服务端日志。done 事件表示最终回答已经成功持久化。

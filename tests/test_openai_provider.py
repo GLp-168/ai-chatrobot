@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from app.providers.openai_provider import InvalidModelResponseError, OpenAIProvider
+from app.schemas.streaming import ModelStreamEvent
 from app.schemas.tool import ToolDefinition
 
 
@@ -24,6 +25,20 @@ class FakeClient:
     def __init__(self, response: object) -> None:
         self.completions = FakeCompletions(response)
         self.chat = SimpleNamespace(completions=self.completions)
+
+
+class FakeStream:
+    """模拟 SDK 流对象，并记录 Provider 是否主动释放连接。"""
+
+    def __init__(self, chunks: list[object]) -> None:
+        self._chunks = chunks
+        self.closed = False
+
+    def __iter__(self):
+        return iter(self._chunks)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class OpenAIProviderTestCase(unittest.TestCase):
@@ -114,6 +129,98 @@ class OpenAIProviderTestCase(unittest.TestCase):
         self.assertEqual(result.tool_calls[0].id, "call-1")
         self.assertEqual(result.tool_calls[0].name, "get_current_time")
         self.assertEqual(client.completions.request["tools"], tools)
+
+    def test_stream_chunks_are_converted_and_connection_is_closed(self) -> None:
+        content_chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="你好", tool_calls=None)
+                )
+            ],
+            usage=None,
+        )
+        usage_chunk = SimpleNamespace(
+            choices=[],
+            usage=SimpleNamespace(
+                prompt_tokens=8,
+                completion_tokens=2,
+                total_tokens=10,
+            ),
+        )
+        stream = FakeStream([content_chunk, usage_chunk])
+        client = FakeClient(stream)
+        provider = OpenAIProvider(client=client)
+
+        events = list(
+            provider.stream_chat([{"role": "user", "content": "你好"}])
+        )
+
+        self.assertEqual(events[0], ModelStreamEvent(content_delta="你好"))
+        self.assertEqual(events[1].usage.total_tokens, 10)
+        self.assertTrue(client.completions.request["stream"])
+        self.assertEqual(
+            client.completions.request["stream_options"],
+            {"include_usage": True},
+        )
+        self.assertTrue(stream.closed)
+
+    def test_stream_tool_call_fragments_are_converted(self) -> None:
+        sdk_tool_delta = SimpleNamespace(
+            index=0,
+            id="call-1",
+            function=SimpleNamespace(name="echo", arguments='{"text":'),
+        )
+        chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        tool_calls=[sdk_tool_delta],
+                    )
+                )
+            ],
+            usage=None,
+        )
+        provider = OpenAIProvider(client=FakeClient(FakeStream([chunk])))
+
+        events = list(
+            provider.stream_chat([{"role": "user", "content": "调用工具"}])
+        )
+
+        delta = events[0].tool_call_delta
+        self.assertEqual(delta.index, 0)
+        self.assertEqual(delta.id, "call-1")
+        self.assertEqual(delta.name, "echo")
+        self.assertEqual(delta.arguments, '{"text":')
+
+    def test_closing_event_iterator_releases_upstream_stream(self) -> None:
+        chunks = [
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="第一段", tool_calls=None)
+                    )
+                ],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content="第二段", tool_calls=None)
+                    )
+                ],
+                usage=None,
+            ),
+        ]
+        stream = FakeStream(chunks)
+        events = OpenAIProvider(
+            client=FakeClient(stream)
+        ).stream_chat([{"role": "user", "content": "你好"}])
+
+        self.assertEqual(next(events).content_delta, "第一段")
+        events.close()
+
+        self.assertTrue(stream.closed)
 
 
 if __name__ == "__main__":
