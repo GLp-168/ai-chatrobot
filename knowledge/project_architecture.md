@@ -39,3 +39,9 @@ Provider 负责把厂商 Token 数据转换为统一 TokenUsage；ChatService �
 流式聊天使用 POST /chat/stream 返回 Server-Sent Events。Provider 把厂商 chunk 转换为内容、工具调用和 Token 用量三类领域增量；ChatService 负责重组工具参数、执行工具闭环，并向传输层输出 conversation、delta、usage、done 或 error 事件。SSE 编码留在 Router，Service 不依赖 HTTP 协议。
 
 模型生成完整回答后，ChatService 才通过 append_turn 原子保存用户消息和最终回复。客户端中途断开、模型流中途失败或工具循环超限时都不写入 Memory。HTTP 响应开始后状态码无法再改变，因此流运行期错误使用 error 事件表达，真实异常只写入服务端日志。done 事件表示最终回答已经成功持久化。
+
+## 前端会话状态的边界
+
+浏览器工作台通过 fetch 和 ReadableStream 消费 POST /chat/stream，不使用只支持 GET 的原生 EventSource。模型输出始终通过 textContent 作为纯文本渲染，不能直接写入 innerHTML。前端只有收到 done 事件后才把新 conversation_id 加入本地会话索引；error、客户端取消或流意外结束都显示为未保存状态。
+
+浏览器 localStorage 只保存 conversation_id、显示标题和更新时间，聊天正文仍以服务端 Memory 为唯一事实来源。当前没有用户身份和授权模型，因此后端不能提供列出全部会话的接口，否则任意客户端可能读取其他人的会话。引入认证后，可以把本地索引演进为按 user_id 查询的服务端会话列表。

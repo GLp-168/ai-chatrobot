@@ -11,6 +11,7 @@ A modern AI chatbot built with FastAPI.
 ## Features
 
 - Chat API
+- Responsive browser chat workspace
 - Server-Sent Events streaming chat API
 - Multi-turn conversation context
 - Isolated persistent conversations backed by SQLite
@@ -29,7 +30,7 @@ A modern AI chatbot built with FastAPI.
 - [x] FastAPI server
 - [x] OpenAI integration
 - [x] Chat API
-- [ ] Frontend UI
+- [x] Frontend UI
 - [ ] Docker support
 - [x] In-memory conversation history
 - [x] Prompt management pipeline

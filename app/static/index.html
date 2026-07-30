@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AI ChatBot</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="会话导航">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">AI</span>
+        <div>
+          <strong>AI ChatBot</strong>
+          <span>Workspace</span>
+        </div>
+      </div>
+
+      <button class="new-chat-button" id="new-chat-button" type="button">
+        新对话
+      </button>
+
+      <section class="conversation-section" aria-labelledby="conversation-heading">
+        <div class="section-heading">
+          <h2 id="conversation-heading">会话</h2>
+          <span id="conversation-count">0</span>
+        </div>
+        <nav class="conversation-list" id="conversation-list"></nav>
+        <p class="conversation-empty" id="conversation-empty">暂无会话</p>
+      </section>
+
+      <div class="service-status" id="service-status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>正在连接</span>
+      </div>
+    </aside>
+
+    <button
+      class="sidebar-scrim"
+      id="sidebar-scrim"
+      type="button"
+      aria-label="关闭会话导航"
+      tabindex="-1"
+    ></button>
+
+    <main class="chat-workspace" id="chat-workspace">
+      <header class="workspace-header">
+        <button class="mobile-menu-button" id="mobile-menu-button" type="button">
+          会话
+        </button>
+        <div class="conversation-heading-group">
+          <h1 id="active-conversation-title">新对话</h1>
+          <p id="active-conversation-status">准备就绪</p>
+        </div>
+        <button
+          class="delete-button"
+          id="delete-button"
+          type="button"
+          disabled
+        >
+          删除
+        </button>
+      </header>
+
+      <section
+        class="transcript"
+        id="transcript"
+        aria-label="聊天记录"
+        aria-live="polite"
+      >
+        <div class="empty-state" id="empty-state">
+          <p class="empty-kicker">AI ChatBot</p>
+          <h2>今天想讨论什么？</h2>
+          <div class="suggestion-list" aria-label="建议问题">
+            <button type="button" data-prompt="解释这个项目的请求生命周期">
+              解释项目请求生命周期
+            </button>
+            <button type="button" data-prompt="为什么工具调用轨迹不应该写入 Memory？">
+              复盘 Memory 边界
+            </button>
+            <button type="button" data-prompt="总结知识库中的架构设计原则">
+              总结架构设计原则
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="composer-region">
+        <p class="notice" id="notice" role="status" hidden></p>
+        <form class="composer" id="composer">
+          <label class="sr-only" for="message-input">消息</label>
+          <textarea
+            id="message-input"
+            name="message"
+            rows="1"
+            maxlength="10000"
+            placeholder="输入消息"
+            autocomplete="off"
+          ></textarea>
+          <div class="composer-footer">
+            <span class="character-count" id="character-count">0 / 10000</span>
+            <div class="composer-actions">
+              <button class="send-button" id="send-button" type="submit">发送</button>
+              <button class="stop-button" id="stop-button" type="button" hidden>
+                停止
+              </button>
+            </div>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <dialog class="delete-dialog" id="delete-dialog">
+    <form method="dialog">
+      <h2>删除这个会话？</h2>
+      <p>聊天记录将从服务端永久删除。</p>
+      <div class="dialog-actions">
+        <button value="cancel" type="submit">取消</button>
+        <button class="confirm-delete-button" value="confirm" type="submit">
+          删除
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
