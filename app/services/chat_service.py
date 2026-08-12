@@ -5,18 +5,14 @@ from collections.abc import Generator, Iterator
 from time import perf_counter
 from uuid import UUID, uuid4
 
-from app.core.setting import Settings
 from app.memory.base import ConversationMemory
-from app.memory.sqlite_chat_memory import SQLiteChatMemory
 from app.prompts.prompt_manager import PromptManager
 from app.providers.base import ChatProvider
-from app.providers.openai_provider import OpenAIProvider
 from app.schemas.conversation import ChatResult
 from app.schemas.message import ChatMessage
 from app.schemas.streaming import ChatStreamEvent
 from app.schemas.usage import ChatUsage, TokenUsage
 from app.services.model_stream import assemble_model_stream
-from app.tools.defaults import create_default_tool_registry
 from app.tools.registry import ToolRegistry
 
 
@@ -36,36 +32,19 @@ class ChatService:
 
     def __init__(
         self,
-        provider: ChatProvider | None = None,
-        memory: ConversationMemory | None = None,
-        prompt_manager: PromptManager | None = None,
-        tool_registry: ToolRegistry | None = None,
-        max_tool_rounds: int | None = None,
+        *,
+        provider: ChatProvider,
+        memory: ConversationMemory,
+        prompt_manager: PromptManager,
+        tool_registry: ToolRegistry,
+        max_tool_rounds: int,
     ) -> None:
-        self.provider = provider if provider is not None else OpenAIProvider()
-        self.memory = (
-            memory
-            if memory is not None
-            else SQLiteChatMemory(Settings.DATABASE_PATH)
-        )
-        self.prompt_manager = (
-            prompt_manager
-            if prompt_manager is not None
-            else PromptManager(
-                system_prompt=Settings.SYSTEM_PROMPT,
-                max_history_messages=Settings.MAX_HISTORY_MESSAGES,
-            )
-        )
-        self.tool_registry = (
-            tool_registry
-            if tool_registry is not None
-            else create_default_tool_registry()
-        )
-        self.max_tool_rounds = (
-            max_tool_rounds
-            if max_tool_rounds is not None
-            else Settings.MAX_TOOL_ROUNDS
-        )
+        # Service 只接收已经装配好的领域依赖，不创建数据库、SDK 或知识索引。
+        self.provider = provider
+        self.memory = memory
+        self.prompt_manager = prompt_manager
+        self.tool_registry = tool_registry
+        self.max_tool_rounds = max_tool_rounds
         if self.max_tool_rounds < 1:
             raise ValueError("max_tool_rounds 必须大于 0")
 

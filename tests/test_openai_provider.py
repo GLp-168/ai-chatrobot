@@ -25,6 +25,10 @@ class FakeClient:
     def __init__(self, response: object) -> None:
         self.completions = FakeCompletions(response)
         self.chat = SimpleNamespace(completions=self.completions)
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class FakeStream:
@@ -42,10 +46,22 @@ class FakeStream:
 
 
 class OpenAIProviderTestCase(unittest.TestCase):
+    def test_close_releases_sdk_client(self) -> None:
+        client = FakeClient(SimpleNamespace(choices=[]))
+        provider = OpenAIProvider(model_name="test-model", client=client)
+
+        provider.close()
+
+        self.assertTrue(client.closed)
+
     def test_missing_choices_is_reported_as_provider_error(self) -> None:
         empty = SimpleNamespace(choices=None)
         client = FakeClient([empty, empty])
-        provider = OpenAIProvider(client=client, empty_response_retries=1)
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=client,
+            empty_response_retries=1,
+        )
 
         with self.assertRaisesRegex(InvalidModelResponseError, "没有可用的 choices"):
             provider.chat([{"role": "user", "content": "你好"}])
@@ -57,7 +73,11 @@ class OpenAIProviderTestCase(unittest.TestCase):
         message = SimpleNamespace(content="重试成功", tool_calls=None)
         valid = SimpleNamespace(choices=[SimpleNamespace(message=message)])
         client = FakeClient([empty, valid])
-        provider = OpenAIProvider(client=client, empty_response_retries=1)
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=client,
+            empty_response_retries=1,
+        )
 
         result = provider.chat([{"role": "user", "content": "你好"}])
 
@@ -75,7 +95,7 @@ class OpenAIProviderTestCase(unittest.TestCase):
             ),
         )
         client = FakeClient(response)
-        provider = OpenAIProvider(client=client)
+        provider = OpenAIProvider(model_name="test-model", client=client)
 
         result = provider.chat([{"role": "user", "content": "你好"}])
 
@@ -89,7 +109,10 @@ class OpenAIProviderTestCase(unittest.TestCase):
     def test_missing_usage_is_normalized_to_zero(self) -> None:
         message = SimpleNamespace(content="没有用量字段", tool_calls=None)
         response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
-        provider = OpenAIProvider(client=FakeClient(response))
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=FakeClient(response),
+        )
 
         result = provider.chat([{"role": "user", "content": "你好"}])
 
@@ -108,7 +131,7 @@ class OpenAIProviderTestCase(unittest.TestCase):
         message = SimpleNamespace(content=None, tool_calls=[sdk_tool_call])
         response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
         client = FakeClient(response)
-        provider = OpenAIProvider(client=client)
+        provider = OpenAIProvider(model_name="test-model", client=client)
         tools: list[ToolDefinition] = [
             {
                 "type": "function",
@@ -149,7 +172,7 @@ class OpenAIProviderTestCase(unittest.TestCase):
         )
         stream = FakeStream([content_chunk, usage_chunk])
         client = FakeClient(stream)
-        provider = OpenAIProvider(client=client)
+        provider = OpenAIProvider(model_name="test-model", client=client)
 
         events = list(
             provider.stream_chat([{"role": "user", "content": "你好"}])
@@ -181,7 +204,10 @@ class OpenAIProviderTestCase(unittest.TestCase):
             ],
             usage=None,
         )
-        provider = OpenAIProvider(client=FakeClient(FakeStream([chunk])))
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=FakeClient(FakeStream([chunk])),
+        )
 
         events = list(
             provider.stream_chat([{"role": "user", "content": "调用工具"}])
@@ -214,6 +240,7 @@ class OpenAIProviderTestCase(unittest.TestCase):
         ]
         stream = FakeStream(chunks)
         events = OpenAIProvider(
+            model_name="test-model",
             client=FakeClient(stream)
         ).stream_chat([{"role": "user", "content": "你好"}])
 

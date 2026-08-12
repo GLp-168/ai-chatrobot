@@ -1,101 +1,183 @@
+"""把外部环境转换成应用内部可验证的不可变配置。"""
+
 import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from app.prompts.templates import DEFAULT_SYSTEM_PROMPT
 
-load_dotenv(override=True)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _get_positive_int(name: str, default: int) -> int:
-    """读取正整数环境变量，并在配置错误时尽早给出明确提示。"""
-    raw_value = os.getenv(name, str(default))
-
-    try:
-        value = int(raw_value)
-    except ValueError as exc:
-        raise ValueError(f"环境变量 {name} 必须是整数，当前值为 {raw_value!r}") from exc
-
-    if value < 1:
-        raise ValueError(f"环境变量 {name} 必须大于 0，当前值为 {value}")
-
+def _required_text(values: Mapping[str, str], name: str) -> str:
+    """读取必填文本，避免把配置错误拖到第一次模型调用才暴露。"""
+    value = (values.get(name) or "").strip()
+    if not value:
+        raise ValueError(f"环境变量 {name} 不能为空")
     return value
 
 
-def _get_non_negative_int(name: str, default: int) -> int:
-    """读取允许为 0 的整数环境变量。"""
-    raw_value = os.getenv(name, str(default))
+def _positive_int(
+    values: Mapping[str, str],
+    name: str,
+    default: int,
+) -> int:
+    """读取正整数，并保留具体变量名帮助定位部署配置。"""
+    raw_value = values.get(name, str(default))
     try:
         value = int(raw_value)
     except ValueError as exc:
-        raise ValueError(f"环境变量 {name} 必须是整数，当前值为 {raw_value!r}") from exc
+        raise ValueError(
+            f"环境变量 {name} 必须是整数，当前值为 {raw_value!r}"
+        ) from exc
+    if value < 1:
+        raise ValueError(f"环境变量 {name} 必须大于 0，当前值为 {value}")
+    return value
 
+
+def _non_negative_int(
+    values: Mapping[str, str],
+    name: str,
+    default: int,
+) -> int:
+    raw_value = values.get(name, str(default))
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise ValueError(
+            f"环境变量 {name} 必须是整数，当前值为 {raw_value!r}"
+        ) from exc
     if value < 0:
         raise ValueError(f"环境变量 {name} 不能小于 0，当前值为 {value}")
     return value
 
 
-def _get_bool(name: str, default: bool) -> bool:
-    """读取常见布尔环境变量，并拒绝容易误解的拼写。"""
-    raw_value = os.getenv(name, str(default)).strip().lower()
+def _boolean(
+    values: Mapping[str, str],
+    name: str,
+    default: bool,
+) -> bool:
+    raw_value = values.get(name, str(default)).strip().lower()
     if raw_value in {"1", "true", "yes", "on"}:
         return True
     if raw_value in {"0", "false", "no", "off"}:
         return False
-    raise ValueError(
-        f"环境变量 {name} 必须是 true/false，当前值为 {raw_value!r}"
-    )
+    raise ValueError(f"环境变量 {name} 必须是 true/false，当前值为 {raw_value!r}")
 
 
-def _get_project_path(name: str, default: Path) -> Path:
-    """读取路径配置；相对路径始终以项目根目录为基准。"""
-    configured = Path(os.getenv(name) or default).expanduser()
+def _project_path(
+    values: Mapping[str, str],
+    name: str,
+    default: Path,
+    project_root: Path,
+) -> Path:
+    """把相对部署路径稳定地解析到项目根目录，而不是当前终端目录。"""
+    configured = Path(values.get(name) or default).expanduser()
     if not configured.is_absolute():
-        configured = PROJECT_ROOT / configured
+        configured = project_root / configured
     return configured.resolve()
 
 
+@dataclass(frozen=True, slots=True)
 class Settings:
-    """应用启动时读取的项目配置。"""
+    """启动配置快照。
 
-    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-    OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL")
-    MODEL_NAME = os.getenv("MODEL_NAME")
-    MODEL_EMPTY_RESPONSE_RETRIES = _get_non_negative_int(
-        "MODEL_EMPTY_RESPONSE_RETRIES",
-        default=1,
-    )
-    STREAM_INCLUDE_USAGE = _get_bool("STREAM_INCLUDE_USAGE", default=True)
-    DATABASE_PATH = _get_project_path(
-        "DATABASE_PATH",
-        PROJECT_ROOT / "data" / "chatbot.db",
-    )
-    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
-    if LOG_LEVEL not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
-        raise ValueError(f"环境变量 LOG_LEVEL 不是有效日志级别: {LOG_LEVEL!r}")
+    业务对象只接收这个已经验证过的值对象，不直接读取 ``os.environ``。这样同一
+    进程中的测试可以构造不同配置，运行期间的环境变量变化也不会悄悄改变行为。
+    """
 
-    # System Prompt 可以按部署环境覆盖；默认模板仍保留在代码仓库中接受版本管理。
-    SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT
+    openai_api_key: str = field(repr=False)
+    openai_base_url: str | None
+    model_name: str
+    model_empty_response_retries: int
+    stream_include_usage: bool
+    database_path: Path
+    log_level: str
+    system_prompt: str
+    max_history_messages: int
+    max_tool_rounds: int
+    knowledge_dir: Path
+    knowledge_chunk_size: int
+    knowledge_chunk_overlap: int
+    knowledge_top_k: int
+    knowledge_max_top_k: int
+    knowledge_max_query_characters: int
 
-    # 这是消息条数上限，不是假装精确的 Token 上限。真正 Token 预算将在后续演进。
-    MAX_HISTORY_MESSAGES = _get_positive_int("MAX_HISTORY_MESSAGES", default=21)
+    @classmethod
+    def from_mapping(
+        cls,
+        values: Mapping[str, str],
+        *,
+        project_root: Path = PROJECT_ROOT,
+    ) -> "Settings":
+        """从显式键值集合构造配置；该入口不读取或修改进程环境。"""
+        log_level = values.get("LOG_LEVEL", "INFO").upper()
+        if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(
+                f"环境变量 LOG_LEVEL 不是有效日志级别: {log_level!r}"
+            )
 
-    # 防止模型重复请求工具形成死循环；一次工具轮次可以包含多个并列调用。
-    MAX_TOOL_ROUNDS = _get_positive_int("MAX_TOOL_ROUNDS", default=3)
+        chunk_size = _positive_int(values, "KNOWLEDGE_CHUNK_SIZE", 800)
+        chunk_overlap = _non_negative_int(
+            values,
+            "KNOWLEDGE_CHUNK_OVERLAP",
+            80,
+        )
+        if chunk_overlap >= chunk_size:
+            raise ValueError("KNOWLEDGE_CHUNK_OVERLAP 必须小于 KNOWLEDGE_CHUNK_SIZE")
 
-    # 模型不能提供文件路径；知识目录完全由服务端配置控制。
-    KNOWLEDGE_DIR = _get_project_path("KNOWLEDGE_DIR", PROJECT_ROOT / "knowledge")
-    KNOWLEDGE_CHUNK_SIZE = _get_positive_int("KNOWLEDGE_CHUNK_SIZE", default=800)
-    KNOWLEDGE_CHUNK_OVERLAP = _get_positive_int(
-        "KNOWLEDGE_CHUNK_OVERLAP",
-        default=80,
-    )
-    KNOWLEDGE_TOP_K = _get_positive_int("KNOWLEDGE_TOP_K", default=3)
-    KNOWLEDGE_MAX_TOP_K = _get_positive_int("KNOWLEDGE_MAX_TOP_K", default=5)
-    KNOWLEDGE_MAX_QUERY_CHARACTERS = _get_positive_int(
-        "KNOWLEDGE_MAX_QUERY_CHARACTERS",
-        default=500,
-    )
+        top_k = _positive_int(values, "KNOWLEDGE_TOP_K", 3)
+        max_top_k = _positive_int(values, "KNOWLEDGE_MAX_TOP_K", 5)
+        if top_k > max_top_k:
+            raise ValueError("KNOWLEDGE_TOP_K 不能大于 KNOWLEDGE_MAX_TOP_K")
+
+        return cls(
+            openai_api_key=_required_text(values, "OPENAI_API_KEY"),
+            openai_base_url=(values.get("OPENAI_BASE_URL") or None),
+            model_name=_required_text(values, "MODEL_NAME"),
+            model_empty_response_retries=_non_negative_int(
+                values,
+                "MODEL_EMPTY_RESPONSE_RETRIES",
+                1,
+            ),
+            stream_include_usage=_boolean(values, "STREAM_INCLUDE_USAGE", True),
+            database_path=_project_path(
+                values,
+                "DATABASE_PATH",
+                Path("data/chatbot.db"),
+                project_root,
+            ),
+            log_level=log_level,
+            system_prompt=values.get("SYSTEM_PROMPT") or DEFAULT_SYSTEM_PROMPT,
+            max_history_messages=_positive_int(
+                values,
+                "MAX_HISTORY_MESSAGES",
+                21,
+            ),
+            max_tool_rounds=_positive_int(values, "MAX_TOOL_ROUNDS", 3),
+            knowledge_dir=_project_path(
+                values,
+                "KNOWLEDGE_DIR",
+                Path("knowledge"),
+                project_root,
+            ),
+            knowledge_chunk_size=chunk_size,
+            knowledge_chunk_overlap=chunk_overlap,
+            knowledge_top_k=top_k,
+            knowledge_max_top_k=max_top_k,
+            knowledge_max_query_characters=_positive_int(
+                values,
+                "KNOWLEDGE_MAX_QUERY_CHARACTERS",
+                500,
+            ),
+        )
+
+
+def load_settings() -> Settings:
+    """在应用启动边界加载一次 ``.env``，随后返回稳定配置快照。"""
+    load_dotenv(override=True)
+    return Settings.from_mapping(os.environ)

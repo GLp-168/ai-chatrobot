@@ -86,6 +86,7 @@ class StreamingChatTestCase(unittest.TestCase):
                 max_history_messages=10,
             ),
             tool_registry=tool_registry or ToolRegistry(),
+            max_tool_rounds=3,
         )
 
     def test_text_deltas_are_streamed_then_atomically_saved(self) -> None:

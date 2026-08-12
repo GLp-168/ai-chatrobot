@@ -2,12 +2,15 @@
 
 import unittest
 from collections.abc import Iterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 
-from app.core.dependencies import get_chat_service
-from app.main import app
+from app.core.container import ApplicationContainer
+from app.core.setting import Settings
+from app.main import create_app
 from app.observability.context import get_request_id
 from app.schemas.conversation import ChatResult
 from app.schemas.streaming import ChatStreamEvent
@@ -68,12 +71,26 @@ class FakeChatService:
 
 class ChatApiTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        self.temp_dir = TemporaryDirectory()
         self.service = FakeChatService()
-        app.dependency_overrides[get_chat_service] = lambda: self.service
-        self.client = TestClient(app)
+        settings = Settings.from_mapping(
+            {
+                "OPENAI_API_KEY": "test-secret",
+                "MODEL_NAME": "test-model",
+            },
+            project_root=Path(self.temp_dir.name),
+        )
+        container = ApplicationContainer(
+            settings=settings,
+            chat_service=self.service,  # type: ignore[arg-type]
+        )
+        application = create_app(container_factory=lambda: container)
+        self.client_context = TestClient(application)
+        self.client = self.client_context.__enter__()
 
     def tearDown(self) -> None:
-        app.dependency_overrides.clear()
+        self.client_context.__exit__(None, None, None)
+        self.temp_dir.cleanup()
 
     def test_chat_creates_conversation_and_returns_id(self) -> None:
         response = self.client.post("/chat/", json={"message": " 你好 "})
@@ -101,6 +118,8 @@ class ChatApiTestCase(unittest.TestCase):
         first = self.client.get("/health")
         second = self.client.get("/health")
 
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
         UUID(first.headers["X-Request-ID"])
         UUID(second.headers["X-Request-ID"])
         self.assertNotEqual(

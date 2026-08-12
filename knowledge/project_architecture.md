@@ -45,3 +45,11 @@ Provider 负责把厂商 Token 数据转换为统一 TokenUsage；ChatService �
 浏览器工作台通过 fetch 和 ReadableStream 消费 POST /chat/stream，不使用只支持 GET 的原生 EventSource。模型输出始终通过 textContent 作为纯文本渲染，不能直接写入 innerHTML。前端只有收到 done 事件后才把新 conversation_id 加入本地会话索引；error、客户端取消或流意外结束都显示为未保存状态。
 
 浏览器 localStorage 只保存 conversation_id、显示标题和更新时间，聊天正文仍以服务端 Memory 为唯一事实来源。当前没有用户身份和授权模型，因此后端不能提供列出全部会话的接口，否则任意客户端可能读取其他人的会话。引入认证后，可以把本地索引演进为按 user_id 查询的服务端会话列表。
+
+## 应用启动与资源生命周期
+
+`import app.main` 只创建 FastAPI 路由表，不读取部署配置，也不创建模型 SDK、数据库或知识索引。Uvicorn 进入 lifespan 后才加载 `.env`，把环境变量转换成不可变 Settings 快照，再由 ApplicationContainer 统一装配 Provider、Memory、PromptManager、ToolRegistry 和 ChatService。业务层只接收已经构造好的依赖，不能自行读取环境变量或选择正式基础设施。
+
+应用完成装配后才把 ready 状态设为 true；关闭时先撤销 ready，再按照资源创建顺序的反向释放连接池。`/health/live` 只表示 Python 进程仍可响应，不能依赖下游；`/health/ready` 表示当前实例已经具备处理聊天请求的条件。旧 `/health` 保留为 readiness 的兼容入口。
+
+目前 Container 只需要关闭模型 SDK 的 HTTP 连接池，因为 SQLite 使用短连接，知识索引是纯内存对象。以后接入 PostgreSQL 连接池、向量数据库、消息队列或 OpenTelemetry exporter 时，只需在组合根登记新的资源，不需要把启动和关闭逻辑散落到 Router 或 Service。

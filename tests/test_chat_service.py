@@ -82,7 +82,9 @@ class ChatServiceTestCase(unittest.TestCase):
             memory=memory,
             prompt_manager=self.prompt_manager,
             tool_registry=tool_registry or ToolRegistry(),
-            max_tool_rounds=max_tool_rounds,
+            max_tool_rounds=(
+                3 if max_tool_rounds is None else max_tool_rounds
+            ),
         )
 
     def test_same_conversation_restores_history(self) -> None:
