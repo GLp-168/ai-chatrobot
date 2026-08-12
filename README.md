@@ -16,6 +16,7 @@ A modern AI chatbot built with FastAPI.
 - Multi-turn conversation context
 - Isolated persistent conversations backed by SQLite
 - Correlated JSON logs with request latency and token usage
+- Application factory with validated configuration and managed resource lifecycle
 - Configurable system prompt and history window
 - Safe model tool calling with a current-time tool
 - Citation-ready local knowledge retrieval with BM25
@@ -39,5 +40,6 @@ A modern AI chatbot built with FastAPI.
 - [x] Persistent conversation history
 - [x] AI request observability
 - [x] Streaming chat responses
+- [x] Application factory and lifecycle management
 - [x] Unit tests
 - [ ] GitHub Actions

@@ -4,7 +4,6 @@ from collections.abc import Iterator, Sequence
 
 from openai import OpenAI
 
-from app.core.setting import Settings
 from app.schemas.message import ChatMessage
 from app.schemas.model import ModelResponse
 from app.schemas.streaming import ModelStreamEvent, ToolCallDelta
@@ -21,19 +20,24 @@ class OpenAIProvider:
 
     def __init__(
         self,
+        *,
+        model_name: str,
         client: OpenAI | None = None,
-        empty_response_retries: int | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        empty_response_retries: int = 1,
+        stream_include_usage: bool = True,
     ) -> None:
-        # client 参数用于单元测试注入假 SDK；正式运行时才创建真实客户端。
-        self.client = client or OpenAI(
-            api_key=Settings.OPENAI_API_KEY,
-            base_url=Settings.OPENAI_BASE_URL,
-        )
-        self._empty_response_retries = (
-            empty_response_retries
-            if empty_response_retries is not None
-            else Settings.MODEL_EMPTY_RESPONSE_RETRIES
-        )
+        # Provider 只使用调用方传入的配置，不再知道环境变量或 Settings 类。
+        if not model_name.strip():
+            raise ValueError("model_name 不能为空")
+        if client is None and not api_key:
+            raise ValueError("创建 OpenAI 客户端时 api_key 不能为空")
+
+        self.client = client or OpenAI(api_key=api_key, base_url=base_url)
+        self._model_name = model_name
+        self._empty_response_retries = empty_response_retries
+        self._stream_include_usage = stream_include_usage
         if self._empty_response_retries < 0:
             raise ValueError("empty_response_retries 不能小于 0")
 
@@ -84,7 +88,7 @@ class OpenAIProvider:
         """
         request = self._build_request(messages, tools)
         request["stream"] = True
-        if Settings.STREAM_INCLUDE_USAGE:
+        if self._stream_include_usage:
             request["stream_options"] = {"include_usage": True}
         stream = self.client.chat.completions.create(**request)
 
@@ -125,13 +129,13 @@ class OpenAIProvider:
             if callable(close):
                 close()
 
-    @staticmethod
     def _build_request(
+        self,
         messages: list[ChatMessage],
         tools: Sequence[ToolDefinition] | None,
     ) -> dict[str, object]:
         request: dict[str, object] = {
-            "model": Settings.MODEL_NAME,
+            "model": self._model_name,
             "messages": messages,
         }
         if tools:
@@ -165,3 +169,9 @@ class OpenAIProvider:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
         )
+
+    def close(self) -> None:
+        """释放 SDK 持有的 HTTP 连接池；由应用生命周期统一调用。"""
+        close = getattr(self.client, "close", None)
+        if callable(close):
+            close()
