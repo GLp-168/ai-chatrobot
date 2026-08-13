@@ -11,10 +11,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.chat import router as chat_router
 from app.api.conversations import router as conversations_router
+from app.api.errors import model_provider_error_handler
 from app.core.container import ApplicationContainer, create_application_container
 from app.core.setting import load_settings
 from app.observability.logging import configure_logging
 from app.observability.middleware import RequestContextMiddleware
+from app.providers.errors import ModelProviderError
 
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,10 @@ def create_app(
     application.state.container = None
     application.state.ready = False
     application.add_middleware(RequestContextMiddleware)
+    application.add_exception_handler(
+        ModelProviderError,
+        model_provider_error_handler,
+    )
     application.include_router(chat_router)
     application.include_router(conversations_router)
     application.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

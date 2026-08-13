@@ -69,6 +69,24 @@ def _boolean(
     raise ValueError(f"环境变量 {name} 必须是 true/false，当前值为 {raw_value!r}")
 
 
+def _positive_float(
+    values: Mapping[str, str],
+    name: str,
+    default: float,
+) -> float:
+    """读取正浮点数，供秒级网络超时等配置使用。"""
+    raw_value = values.get(name, str(default))
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise ValueError(
+            f"环境变量 {name} 必须是数字，当前值为 {raw_value!r}"
+        ) from exc
+    if value <= 0:
+        raise ValueError(f"环境变量 {name} 必须大于 0，当前值为 {value}")
+    return value
+
+
 def _project_path(
     values: Mapping[str, str],
     name: str,
@@ -94,6 +112,8 @@ class Settings:
     openai_base_url: str | None
     model_name: str
     model_empty_response_retries: int
+    model_request_timeout_seconds: float
+    model_transport_retries: int
     stream_include_usage: bool
     database_path: Path
     log_level: str
@@ -143,6 +163,16 @@ class Settings:
                 values,
                 "MODEL_EMPTY_RESPONSE_RETRIES",
                 1,
+            ),
+            model_request_timeout_seconds=_positive_float(
+                values,
+                "MODEL_REQUEST_TIMEOUT_SECONDS",
+                30.0,
+            ),
+            model_transport_retries=_non_negative_int(
+                values,
+                "MODEL_TRANSPORT_RETRIES",
+                2,
             ),
             stream_include_usage=_boolean(values, "STREAM_INCLUDE_USAGE", True),
             database_path=_project_path(

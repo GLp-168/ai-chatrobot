@@ -12,6 +12,7 @@ from app.core.container import ApplicationContainer
 from app.core.setting import Settings
 from app.main import create_app
 from app.observability.context import get_request_id
+from app.providers.errors import ModelProviderError
 from app.schemas.conversation import ChatResult
 from app.schemas.streaming import ChatStreamEvent
 
@@ -21,12 +22,15 @@ class FakeChatService:
         self.messages: dict[str, list[dict[str, str]]] = {}
         self.last_message: str | None = None
         self.last_request_id: str | None = None
+        self.chat_error: ModelProviderError | None = None
 
     def chat(
         self,
         message: str,
         conversation_id: UUID | None = None,
     ) -> ChatResult:
+        if self.chat_error is not None:
+            raise self.chat_error
         resolved_id = str(conversation_id or uuid4())
         self.last_message = message
         self.last_request_id = get_request_id()
@@ -197,6 +201,33 @@ class ChatApiTestCase(unittest.TestCase):
 
         self.assertEqual(blank.status_code, 422)
         self.assertEqual(invalid_id.status_code, 422)
+
+    def test_model_failures_have_stable_safe_http_contract(self) -> None:
+        cases = [
+            ("model_timeout", 504, True),
+            ("model_rate_limited", 429, True),
+            ("model_unavailable", 503, True),
+            ("model_authentication_failed", 502, False),
+            ("model_request_rejected", 502, False),
+            ("model_response_invalid", 502, True),
+        ]
+
+        for code, expected_status, retryable in cases:
+            with self.subTest(code=code):
+                self.service.chat_error = ModelProviderError(code)  # type: ignore[arg-type]
+
+                response = self.client.post(
+                    "/chat/",
+                    json={"message": "触发模型错误"},
+                )
+
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(response.json()["error"]["code"], code)
+                self.assertEqual(
+                    response.json()["error"]["retryable"],
+                    retryable,
+                )
+                self.assertNotIn("provider", response.text.lower())
 
 
 if __name__ == "__main__":

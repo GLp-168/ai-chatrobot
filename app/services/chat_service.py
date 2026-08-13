@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from app.memory.base import ConversationMemory
 from app.prompts.prompt_manager import PromptManager
 from app.providers.base import ChatProvider
+from app.providers.errors import ModelProviderError
 from app.schemas.conversation import ChatResult
 from app.schemas.message import ChatMessage
 from app.schemas.streaming import ChatStreamEvent
@@ -127,6 +128,26 @@ class ChatService:
                 },
             )
             raise
+        except ModelProviderError as error:
+            # SSE 响应头已经发送，不能再改写 HTTP 状态码。这里沿用与普通
+            # HTTP 接口相同的领域错误码，让客户端只需维护一套错误语义。
+            logger.warning(
+                "stream_chat_model_failed",
+                extra={
+                    "conversation_id": resolved_id,
+                    "duration_ms": self._elapsed_ms(started_at),
+                    "error_code": error.code,
+                    "retryable": error.retryable,
+                },
+            )
+            yield ChatStreamEvent(
+                event="error",
+                data={
+                    "code": error.code,
+                    "message": str(error),
+                    "retryable": error.retryable,
+                },
+            )
         except Exception:
             # HTTP 响应头可能已经发送，不能再把状态码改为 500。流式协议必须
             # 使用安全的业务事件通知客户端，同时把真实堆栈留在服务端日志。
@@ -172,6 +193,10 @@ class ChatService:
                     prompt_messages,
                     tools=tool_definitions,
                 )
+            except ModelProviderError:
+                # 可预期的供应商故障由 API/SSE 边界统一记录错误码和返回语义。
+                # 这里不重复打印异常堆栈，避免把超时、限流误报成未知故障。
+                raise
             except Exception:
                 logger.exception(
                     "model_call_failed",
@@ -284,6 +309,8 @@ class ChatService:
                     )
                 )
             except GeneratorExit:
+                raise
+            except ModelProviderError:
                 raise
             except Exception:
                 logger.exception(

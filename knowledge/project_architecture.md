@@ -46,6 +46,14 @@ Provider 负责把厂商 Token 数据转换为统一 TokenUsage；ChatService �
 
 浏览器 localStorage 只保存 conversation_id、显示标题和更新时间，聊天正文仍以服务端 Memory 为唯一事实来源。当前没有用户身份和授权模型，因此后端不能提供列出全部会话的接口，否则任意客户端可能读取其他人的会话。引入认证后，可以把本地索引演进为按 user_id 查询的服务端会话列表。
 
+## 模型调用韧性与错误边界
+
+模型调用失败不是 Router、Service 或前端各自定义的异常，而是 Provider 转换出的 `ModelProviderError`。Provider 使用 OpenAI SDK 的超时和传输重试能力处理网络错误、429 与 5xx；重试发生在请求尚未形成应用结果的边界，不重跑整个 ChatService 工作流，因此不会重复执行工具或数据库写入。空响应等无效模型结果只进行有限的 Provider 层重试，耗尽后转换为稳定领域错误。
+
+普通 HTTP 请求通过全局异常处理器返回统一的 `code`、安全 `message`、`retryable` 和对应状态码：超时为 504，限流为 429，服务不可用为 503，认证/请求/响应问题为 502。供应商原始异常只进入服务端日志，不能把密钥、URL 或厂商响应正文返回给客户端。
+
+SSE 响应一旦发送首个事件，HTTP 状态码就无法修改。因此流式运行期的模型错误沿用相同领域错误码，以 `error` 事件发送；客户端可以复用普通请求的错误处理逻辑。流中途失败、客户端取消或工具闭环失败都不会写入 Memory，`done` 只代表完整回答已经持久化。流已经产生可见 delta 后不做应用层自动重试，避免重复输出；未来可以在 Provider 边界加入指数退避、熔断器、Fallback Provider 和全链路 deadline，而无需改动 ChatService 的业务语义。
+
 ## 应用启动与资源生命周期
 
 `import app.main` 只创建 FastAPI 路由表，不读取部署配置，也不创建模型 SDK、数据库或知识索引。Uvicorn 进入 lifespan 后才加载 `.env`，把环境变量转换成不可变 Settings 快照，再由 ApplicationContainer 统一装配 Provider、Memory、PromptManager、ToolRegistry 和 ChatService。业务层只接收已经构造好的依赖，不能自行读取环境变量或选择正式基础设施。

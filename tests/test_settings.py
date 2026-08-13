@@ -55,6 +55,41 @@ class SettingsTestCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "TOP_K"):
             Settings.from_mapping(invalid_top_k)
 
+    def test_model_resilience_configuration_is_parsed(self) -> None:
+        settings = Settings.from_mapping(
+            {
+                **self.values,
+                "MODEL_REQUEST_TIMEOUT_SECONDS": "12.5",
+                "MODEL_TRANSPORT_RETRIES": "4",
+            }
+        )
+
+        self.assertEqual(settings.model_request_timeout_seconds, 12.5)
+        self.assertEqual(settings.model_transport_retries, 4)
+
+    def test_invalid_model_timeout_fails_fast(self) -> None:
+        for value in ("0", "not-a-number"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "MODEL_REQUEST_TIMEOUT_SECONDS",
+                ):
+                    Settings.from_mapping(
+                        {
+                            **self.values,
+                            "MODEL_REQUEST_TIMEOUT_SECONDS": value,
+                        }
+                    )
+
+    def test_negative_transport_retries_fail_fast(self) -> None:
+        with self.assertRaisesRegex(ValueError, "MODEL_TRANSPORT_RETRIES"):
+            Settings.from_mapping(
+                {
+                    **self.values,
+                    "MODEL_TRANSPORT_RETRIES": "-1",
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
