@@ -8,6 +8,7 @@ from typing import Any
 
 from app.memory.chat_memory import ChatMemory
 from app.prompts.prompt_manager import PromptManager
+from app.providers.errors import ModelProviderError
 from app.schemas.message import ChatMessage
 from app.schemas.streaming import ModelStreamEvent, ToolCallDelta
 from app.schemas.tool import ToolDefinition
@@ -69,6 +70,11 @@ class FailingMemory(ChatMemory):
 def failing_stream() -> Iterator[ModelStreamEvent]:
     yield ModelStreamEvent(content_delta="部分回答")
     raise RuntimeError("模拟模型流中断")
+
+
+def timed_out_stream() -> Iterator[ModelStreamEvent]:
+    raise ModelProviderError("model_timeout")
+    yield  # pragma: no cover - 让函数保持生成器协议
 
 
 class StreamingChatTestCase(unittest.TestCase):
@@ -232,6 +238,30 @@ class StreamingChatTestCase(unittest.TestCase):
             ["conversation", "delta", "error"],
         )
         self.assertEqual(events[-1].data["code"], "stream_failed")
+        self.assertFalse(memory.conversation_exists(conversation_id))
+
+    def test_model_domain_error_uses_stable_sse_contract(self) -> None:
+        memory = ChatMemory()
+        service = self._create_service(
+            FakeStreamingProvider([timed_out_stream()]),
+            memory,
+        )
+
+        events = list(service.stream_chat("问题"))
+        conversation_id = events[0].data["conversation_id"]
+
+        self.assertEqual(
+            [event.event for event in events],
+            ["conversation", "error"],
+        )
+        self.assertEqual(
+            events[-1].data,
+            {
+                "code": "model_timeout",
+                "message": "模型响应超时，请稍后重试",
+                "retryable": True,
+            },
+        )
         self.assertFalse(memory.conversation_exists(conversation_id))
 
     def test_storage_failure_emits_error_instead_of_done(self) -> None:

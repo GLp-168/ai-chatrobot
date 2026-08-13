@@ -3,7 +3,18 @@
 import unittest
 from types import SimpleNamespace
 
-from app.providers.openai_provider import InvalidModelResponseError, OpenAIProvider
+import httpx
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    BadRequestError,
+    InternalServerError,
+    RateLimitError,
+)
+
+from app.providers.errors import ModelProviderError
+from app.providers.openai_provider import OpenAIProvider
 from app.schemas.streaming import ModelStreamEvent
 from app.schemas.tool import ToolDefinition
 
@@ -18,7 +29,10 @@ class FakeCompletions:
     def create(self, **kwargs: object) -> object:
         self.request = kwargs
         self.call_count += 1
-        return next(self._responses)
+        result = next(self._responses)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class FakeClient:
@@ -39,7 +53,10 @@ class FakeStream:
         self.closed = False
 
     def __iter__(self):
-        return iter(self._chunks)
+        for chunk in self._chunks:
+            if isinstance(chunk, Exception):
+                raise chunk
+            yield chunk
 
     def close(self) -> None:
         self.closed = True
@@ -63,10 +80,67 @@ class OpenAIProviderTestCase(unittest.TestCase):
             empty_response_retries=1,
         )
 
-        with self.assertRaisesRegex(InvalidModelResponseError, "没有可用的 choices"):
+        with self.assertRaises(ModelProviderError) as context:
             provider.chat([{"role": "user", "content": "你好"}])
 
+        self.assertEqual(context.exception.code, "model_response_invalid")
         self.assertEqual(client.completions.call_count, 2)
+
+    def test_sdk_errors_are_translated_to_stable_domain_codes(self) -> None:
+        request = httpx.Request(
+            "POST",
+            "https://example.invalid/v1/chat/completions",
+        )
+
+        cases = [
+            (APITimeoutError(request), "model_timeout"),
+            (APIConnectionError(request=request), "model_unavailable"),
+            (
+                RateLimitError(
+                    "provider secret: rate limited",
+                    response=httpx.Response(429, request=request),
+                    body=None,
+                ),
+                "model_rate_limited",
+            ),
+            (
+                InternalServerError(
+                    "provider secret: crashed",
+                    response=httpx.Response(500, request=request),
+                    body=None,
+                ),
+                "model_unavailable",
+            ),
+            (
+                AuthenticationError(
+                    "provider secret: invalid key",
+                    response=httpx.Response(401, request=request),
+                    body=None,
+                ),
+                "model_authentication_failed",
+            ),
+            (
+                BadRequestError(
+                    "provider secret: invalid request",
+                    response=httpx.Response(400, request=request),
+                    body=None,
+                ),
+                "model_request_rejected",
+            ),
+        ]
+
+        for sdk_error, expected_code in cases:
+            with self.subTest(expected_code=expected_code):
+                provider = OpenAIProvider(
+                    model_name="test-model",
+                    client=FakeClient(sdk_error),
+                )
+
+                with self.assertRaises(ModelProviderError) as context:
+                    provider.chat([{"role": "user", "content": "你好"}])
+
+                self.assertEqual(context.exception.code, expected_code)
+                self.assertNotIn("provider secret", str(context.exception))
 
     def test_empty_response_is_retried_before_succeeding(self) -> None:
         empty = SimpleNamespace(choices=None)
@@ -248,6 +322,64 @@ class OpenAIProviderTestCase(unittest.TestCase):
         events.close()
 
         self.assertTrue(stream.closed)
+
+    def test_stream_creation_error_is_translated(self) -> None:
+        request = httpx.Request(
+            "POST",
+            "https://example.invalid/v1/chat/completions",
+        )
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=FakeClient(APITimeoutError(request)),
+        )
+
+        with self.assertRaises(ModelProviderError) as context:
+            list(provider.stream_chat([{"role": "user", "content": "你好"}]))
+
+        self.assertEqual(context.exception.code, "model_timeout")
+
+    def test_stream_consumption_error_is_translated_and_closed(self) -> None:
+        request = httpx.Request(
+            "POST",
+            "https://example.invalid/v1/chat/completions",
+        )
+        first_chunk = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(content="部分", tool_calls=None)
+                )
+            ],
+            usage=None,
+        )
+        stream = FakeStream([first_chunk, APIConnectionError(request=request)])
+        provider = OpenAIProvider(
+            model_name="test-model",
+            client=FakeClient(stream),
+        )
+
+        events = provider.stream_chat([{"role": "user", "content": "你好"}])
+        self.assertEqual(next(events).content_delta, "部分")
+        with self.assertRaises(ModelProviderError) as context:
+            next(events)
+
+        self.assertEqual(context.exception.code, "model_unavailable")
+        self.assertTrue(stream.closed)
+
+    def test_invalid_resilience_configuration_is_rejected(self) -> None:
+        client = FakeClient(SimpleNamespace(choices=[]))
+
+        with self.assertRaisesRegex(ValueError, "request_timeout_seconds"):
+            OpenAIProvider(
+                model_name="test-model",
+                client=client,
+                request_timeout_seconds=0,
+            )
+        with self.assertRaisesRegex(ValueError, "transport_retries"):
+            OpenAIProvider(
+                model_name="test-model",
+                client=client,
+                transport_retries=-1,
+            )
 
 
 if __name__ == "__main__":

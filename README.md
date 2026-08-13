@@ -41,5 +41,6 @@ A modern AI chatbot built with FastAPI.
 - [x] AI request observability
 - [x] Streaming chat responses
 - [x] Application factory and lifecycle management
+- [x] Model timeout, transport retry, and stable error handling
 - [x] Unit tests
 - [ ] GitHub Actions

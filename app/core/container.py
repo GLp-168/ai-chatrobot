@@ -42,6 +42,8 @@ def create_application_container(settings: Settings) -> ApplicationContainer:
         api_key=settings.openai_api_key,
         base_url=settings.openai_base_url,
         empty_response_retries=settings.model_empty_response_retries,
+        request_timeout_seconds=settings.model_request_timeout_seconds,
+        transport_retries=settings.model_transport_retries,
         stream_include_usage=settings.stream_include_usage,
     )
     memory = SQLiteChatMemory(settings.database_path)
